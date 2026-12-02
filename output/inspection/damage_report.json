@@ -1,0 +1,353 @@
+{
+  "image": "output/full_container.png",
+  "width_px": 640,
+  "height_px": 376,
+  "wall_mode": "CORRUGATED",
+  "learned_widths_mm": [
+    67.1,
+    57.5,
+    76.7,
+    76.7
+  ],
+  "estimated_light_alpha_deg": 20.0,
+  "decode_confidence": 0.058,
+  "damage_report": {
+    "wall_mode": "CORRUGATED",
+    "total_frame_area_mm2": 1166604.2,
+    "inspectable_area_mm2": 1157005.4,
+    "hidden_saturated_pct": 0.82,
+    "confirmed_damage_mm2": 90505.9,
+    "cannot_judge_mm2": 276.3,
+    "structural_damage_min_pct": 7.82,
+    "structural_damage_max_pct": 7.85,
+    "surface_scratch_mm2": 121.2,
+    "surface_scratch_pct": 0.01,
+    "rust_excluded_pct": 0.0,
+    "marking_sticker_pct": 7.49,
+    "needs_human_review": true,
+    "defects": [
+      {
+        "id": 1,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "hole_or_tear",
+        "rib_part": "D1",
+        "bbox_px": [
+          0,
+          0,
+          42,
+          50
+        ],
+        "bbox_raw_px": [
+          0,
+          0,
+          69,
+          83
+        ],
+        "area_mm2": 2957.2,
+        "channels_agreed": 2,
+        "confidence": 0.92
+      },
+      {
+        "id": 2,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "hole_or_tear",
+        "rib_part": "T",
+        "bbox_px": [
+          46,
+          7,
+          594,
+          42
+        ],
+        "bbox_raw_px": [
+          76,
+          12,
+          981,
+          69
+        ],
+        "area_mm2": 26939.9,
+        "channels_agreed": 3,
+        "confidence": 0.92
+      },
+      {
+        "id": 3,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "dent_or_bulge",
+        "rib_part": "D1",
+        "bbox_px": [
+          157,
+          38,
+          11,
+          16
+        ],
+        "bbox_raw_px": [
+          259,
+          63,
+          18,
+          26
+        ],
+        "area_mm2": 853.2,
+        "channels_agreed": 1,
+        "confidence": 0.76
+      },
+      {
+        "id": 4,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "dent_or_bulge",
+        "rib_part": "B",
+        "bbox_px": [
+          373,
+          119,
+          11,
+          37
+        ],
+        "bbox_raw_px": [
+          616,
+          197,
+          18,
+          61
+        ],
+        "area_mm2": 1866.5,
+        "channels_agreed": 1,
+        "confidence": 0.76
+      },
+      {
+        "id": 5,
+        "state": "CANNOT_JUDGE",
+        "type": "uncertain_deformation",
+        "rib_part": "D2",
+        "bbox_px": [
+          86,
+          168,
+          4,
+          16
+        ],
+        "bbox_raw_px": [
+          142,
+          277,
+          7,
+          26
+        ],
+        "area_mm2": 276.3,
+        "channels_agreed": 1,
+        "confidence": 0.45
+      },
+      {
+        "id": 6,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "dent_or_bulge",
+        "rib_part": "B",
+        "bbox_px": [
+          387,
+          237,
+          11,
+          9
+        ],
+        "bbox_raw_px": [
+          639,
+          391,
+          18,
+          15
+        ],
+        "area_mm2": 479.9,
+        "channels_agreed": 1,
+        "confidence": 0.76
+      },
+      {
+        "id": 7,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "dent_or_bulge",
+        "rib_part": "D2",
+        "bbox_px": [
+          463,
+          243,
+          12,
+          20
+        ],
+        "bbox_raw_px": [
+          765,
+          401,
+          20,
+          33
+        ],
+        "area_mm2": 329.7,
+        "channels_agreed": 1,
+        "confidence": 0.76
+      },
+      {
+        "id": 8,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "dent_or_bulge",
+        "rib_part": "D2",
+        "bbox_px": [
+          597,
+          260,
+          11,
+          13
+        ],
+        "bbox_raw_px": [
+          986,
+          429,
+          18,
+          21
+        ],
+        "area_mm2": 693.3,
+        "channels_agreed": 1,
+        "confidence": 0.76
+      },
+      {
+        "id": 9,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "dent_or_bulge",
+        "rib_part": "T",
+        "bbox_px": [
+          564,
+          286,
+          11,
+          8
+        ],
+        "bbox_raw_px": [
+          931,
+          472,
+          18,
+          13
+        ],
+        "area_mm2": 426.6,
+        "channels_agreed": 1,
+        "confidence": 0.76
+      },
+      {
+        "id": 10,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "hole_or_tear",
+        "rib_part": "B",
+        "bbox_px": [
+          11,
+          291,
+          629,
+          85
+        ],
+        "bbox_raw_px": [
+          18,
+          481,
+          1039,
+          140
+        ],
+        "area_mm2": 53128.4,
+        "channels_agreed": 3,
+        "confidence": 0.92
+      },
+      {
+        "id": 11,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "dent_or_bulge",
+        "rib_part": "B",
+        "bbox_px": [
+          264,
+          314,
+          11,
+          9
+        ],
+        "bbox_raw_px": [
+          436,
+          519,
+          18,
+          15
+        ],
+        "area_mm2": 479.9,
+        "channels_agreed": 1,
+        "confidence": 0.76
+      },
+      {
+        "id": 12,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "dent_or_bulge",
+        "rib_part": "D2",
+        "bbox_px": [
+          597,
+          316,
+          11,
+          4
+        ],
+        "bbox_raw_px": [
+          986,
+          522,
+          18,
+          7
+        ],
+        "area_mm2": 213.3,
+        "channels_agreed": 1,
+        "confidence": 0.76
+      },
+      {
+        "id": 13,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "dent_or_bulge",
+        "rib_part": "D2",
+        "bbox_px": [
+          230,
+          330,
+          11,
+          23
+        ],
+        "bbox_raw_px": [
+          380,
+          545,
+          18,
+          38
+        ],
+        "area_mm2": 1226.5,
+        "channels_agreed": 1,
+        "confidence": 0.76
+      },
+      {
+        "id": 14,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "dent_or_bulge",
+        "rib_part": "T",
+        "bbox_px": [
+          564,
+          337,
+          11,
+          15
+        ],
+        "bbox_raw_px": [
+          931,
+          557,
+          18,
+          25
+        ],
+        "area_mm2": 799.9,
+        "channels_agreed": 1,
+        "confidence": 0.76
+      },
+      {
+        "id": 15,
+        "state": "CONFIRMED_DAMAGE",
+        "type": "hole_or_tear",
+        "rib_part": "B",
+        "bbox_px": [
+          0,
+          365,
+          3,
+          11
+        ],
+        "bbox_raw_px": [
+          0,
+          603,
+          5,
+          18
+        ],
+        "area_mm2": 111.5,
+        "channels_agreed": 1,
+        "confidence": 0.84
+      }
+    ]
+  },
+  "timings_ms": {
+    "s0_to_s5": 218.79,
+    "s6_self_calibrate": 5.46,
+    "s7_residual": 12.72,
+    "s8_damage_channels": 26.25,
+    "s9_fusion_report": 11.55
+  }
+}

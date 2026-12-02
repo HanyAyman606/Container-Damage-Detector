@@ -1,5 +1,40 @@
+import os
 import cv2 as cv
 import numpy as np
+
+from stages import (
+    s0_load,
+    s1_preprocess,
+    s2_gradient,
+    s3_profile,
+    s4_edge_candidates,
+    s5_decode,
+)
+
+
+def run_stages_until_5(frame_or_path, mm_per_px=None, roi=None, max_work_dim=640):
+    """Run pipeline stages S0..S5 on an image path or BGR numpy array."""
+    if isinstance(frame_or_path, (str, os.PathLike)):
+        state = s0_load.run(
+            image_path=str(frame_or_path),
+            mm_per_px=mm_per_px,
+            roi=roi,
+            max_work_dim=max_work_dim,
+        )
+    else:
+        state = s0_load.run(
+            bgr=frame_or_path,
+            mm_per_px=mm_per_px,
+            roi=roi,
+            max_work_dim=max_work_dim,
+        )
+
+    state = s1_preprocess.run(state)
+    state = s2_gradient.run(state)
+    state = s3_profile.run(state)
+    state = s4_edge_candidates.run(state)
+    state = s5_decode.run(state)
+    return state
 
 
 class EdgeTracker:
@@ -18,7 +53,11 @@ class EdgeTracker:
         min_velocity_var=0.05,
         min_tracks_for_container=2,
         reverse_direction=False,
-        new_edge_ratio=0.1
+        new_edge_ratio=0.1,
+        match_transition=True,
+        min_decode_confidence=0.0,
+        filter_black_padding=True,
+        black_thresh=15,
     ):
 
         self.max_distance = max_distance
@@ -55,6 +94,17 @@ class EdgeTracker:
         #   reverse_direction=False -> x <= ratio * width
         #   reverse_direction=True  -> x >= (1 - ratio) * width
         self.new_edge_ratio = new_edge_ratio
+
+        # Gate associations by Stage 5 segment transition (class_left, class_right)
+        # or gradient polarity when available
+        self.match_transition = match_transition
+
+        # Ignore Stage 5 detections below this decode_confidence (0.0 disables gating)
+        self.min_decode_confidence = min_decode_confidence
+
+        # Filter out Stage 4/5 edges that fall on black border/padding columns
+        self.filter_black_padding = filter_black_padding
+        self.black_thresh = black_thresh
 
         self._tracks = []
         self.next_id = 0
@@ -122,10 +172,90 @@ class EdgeTracker:
         return kalman
 
     # --------------------------------------------------
+    # Normalize Stage 4/5 edge dicts or raw x coordinates
+    # --------------------------------------------------
+
+    @staticmethod
+    def _normalize_edge(edge):
+        if isinstance(edge, dict):
+            x = edge.get("x_subpx", edge.get("x_px", edge.get("x")))
+            if x is None:
+                raise ValueError(f"Edge dict missing x position: {edge}")
+            return {
+                "x": float(x),
+                "polarity": edge.get("polarity"),
+                "grad_val": edge.get("grad_val"),
+                "class_left": edge.get("class_left"),
+                "class_right": edge.get("class_right"),
+            }
+        return {
+            "x": float(edge),
+            "polarity": None,
+            "grad_val": None,
+            "class_left": None,
+            "class_right": None,
+        }
+
+    def _extract_stage_inputs(self, detected_edges, width):
+        """Accept a Stage 4/5 state dict, a list of edge dicts, or raw x coords."""
+        if isinstance(detected_edges, dict):
+            state = detected_edges
+            if width is None:
+                width = state["width"]
+            ax0, _, ax1, _ = state.get("active_roi", (0, 0, width, state.get("height", 0)))
+            self._active_bounds = (ax0, ax1)
+            conf = state.get("decode_confidence")
+            if conf is not None and conf < self.min_decode_confidence:
+                return [], width
+            if "decoded_edges" in state:
+                edges = state["decoded_edges"]
+            else:
+                edges = state.get("edge_candidates", [])
+
+            if self.filter_black_padding and "gray_u8" in state and edges:
+                gray = state["gray_u8"]
+                col_active = gray.max(axis=0) > self.black_thresh
+                w = len(col_active)
+                filtered = []
+                for e in edges:
+                    xi = int(round(e.get("x_subpx", e.get("x_px", e.get("x", 0)))))
+                    lo = max(0, xi - 2)
+                    hi = min(w, xi + 3)
+                    if hi > lo and bool(col_active[lo:hi].all()):
+                        filtered.append(e)
+                edges = filtered
+
+            return edges, width
+
+        if width is None:
+            raise ValueError("width is required when passing an edge list")
+        self._active_bounds = (0, width)
+        return detected_edges, width
+
+    def _is_compatible_detection(self, track, detection):
+        if not self.match_transition:
+            return True
+        if (
+            track["class_left"] is not None
+            and track["class_right"] is not None
+            and detection["class_left"] is not None
+            and detection["class_right"] is not None
+        ):
+            return (
+                track["class_left"] == detection["class_left"]
+                and track["class_right"] == detection["class_right"]
+            )
+        if track["polarity"] is not None and detection["polarity"] is not None:
+            return track["polarity"] == detection["polarity"]
+        return True
+
+    # --------------------------------------------------
     # Create a new track
     # --------------------------------------------------
 
-    def _create_track(self, x):
+    def _create_track(self, detection):
+        det = self._normalize_edge(detection)
+        x = det["x"]
 
         # Seed velocity from the container if we know it
         if self.has_container_velocity:
@@ -146,10 +276,16 @@ class EdgeTracker:
 
             "initial_x": float(x),
             "current_x": float(x),
+            "raw_x": float(x),
             "predicted_x": float(x),
 
             "velocity": float(initial_velocity),
             "displacement": 0.0,
+
+            "polarity": det["polarity"],
+            "grad_val": det["grad_val"],
+            "class_left": det["class_left"],
+            "class_right": det["class_right"],
 
             "age": 1,
             "hits": 1,
@@ -178,13 +314,13 @@ class EdgeTracker:
     # --------------------------------------------------
 
     def _is_in_entry_zone(self, x, width):
-
-        limit = self.new_edge_ratio * width
+        ax0, ax1 = getattr(self, "_active_bounds", (0, width))
+        limit = self.new_edge_ratio * max(1, ax1 - ax0)
 
         if self.reverse_direction:
-            return x >= width - limit
+            return x >= ax1 - limit
 
-        return x <= limit
+        return x <= ax0 + limit
 
     # --------------------------------------------------
     # Predict all existing tracks
@@ -208,9 +344,17 @@ class EdgeTracker:
 
     def _associate_detections(self, detected_edges):
 
-        # Sorted in the truck's direction of travel
+        # Normalize and sort in the truck's direction of travel
         detected_edges = sorted(
-            (float(x) for x in detected_edges), reverse=self.reverse_direction
+            (self._normalize_edge(edge) for edge in detected_edges),
+            key=lambda det: det["x"],
+            reverse=self.reverse_direction,
+        )
+
+        gate = (
+            min(float(self.max_distance), max(12.0, 2.2 * abs(self.container_velocity) + 6.0))
+            if self.has_container_velocity
+            else float(self.max_distance)
         )
 
         candidates = []
@@ -219,24 +363,21 @@ class EdgeTracker:
 
             for detection_index, detection in enumerate(detected_edges):
 
+                if not self._is_compatible_detection(track, detection):
+                    continue
+
                 distance = abs(
-                    track["predicted_x"] - detection
+                    track["predicted_x"] - detection["x"]
                 )
 
-                if distance <= self.max_distance:
+                if distance <= gate:
 
                     candidates.append(
                         (distance, track_index, detection_index)
                     )
 
         # Closest matches first
-        for i in range(len(candidates)):
-            for j in range(i + 1, len(candidates)):
-
-                if candidates[j][0] < candidates[i][0]:
-                    temp = candidates[i]
-                    candidates[i] = candidates[j]
-                    candidates[j] = temp
+        candidates.sort(key=lambda item: item[0])
 
         matched_tracks = set()
         matched_detections = set()
@@ -288,7 +429,7 @@ class EdgeTracker:
             track = self._tracks[track_index]
 
             movement = (
-                detections[detection_index] - track["previous_x"]
+                detections[detection_index]["x"] - track["previous_x"]
             )
 
             movements.append(
@@ -316,7 +457,7 @@ class EdgeTracker:
 
             track["collective_error"] = float(error)
 
-            track["movement_valid"] = (
+            track["movement_valid"] = bool(
                 error <= self.collective_threshold
             )
 
@@ -333,7 +474,7 @@ class EdgeTracker:
             detection = detections[detection_index]
 
             measurement = np.array(
-                [[detection]],
+                [[detection["x"]]],
                 dtype=np.float32
             )
 
@@ -344,12 +485,22 @@ class EdgeTracker:
             track["previous_x"] = track["current_x"]
 
             track["current_x"] = float(corrected[0, 0])
+            track["raw_x"] = float(detection["x"])
 
             track["velocity"] = float(corrected[1, 0])
 
             track["displacement"] = (
                 track["current_x"] - track["initial_x"]
             )
+
+            if detection["polarity"] is not None:
+                track["polarity"] = detection["polarity"]
+            if detection["grad_val"] is not None:
+                track["grad_val"] = detection["grad_val"]
+            if detection["class_left"] is not None:
+                track["class_left"] = detection["class_left"]
+            if detection["class_right"] is not None:
+                track["class_right"] = detection["class_right"]
 
             track["hits"] += 1
             track["consecutive_hits"] += 1
@@ -457,11 +608,9 @@ class EdgeTracker:
         detections,
         width
     ):
+        ax0, ax1 = getattr(self, "_active_bounds", (0, width))
 
-        # Number of tracks BEFORE any deletion, to compare with detections
-        num_tracks = len(self._tracks)
-
-        # Handle missing tracks
+        # Handle missing tracks (delete immediately if predicted position exited active bounds)
         for track_index in unmatched_tracks:
 
             track = self._tracks[track_index]
@@ -469,12 +618,10 @@ class EdgeTracker:
             track["misses"] += 1
             track["consecutive_hits"] = 0
 
-            if track["misses"] > self.max_missing_frames:
-
+            exited = track["predicted_x"] < (ax0 - 3) or track["predicted_x"] > (ax1 + 3)
+            if exited or track["misses"] > self.max_missing_frames:
                 track["state"] = "deleted"
-
             else:
-
                 track["state"] = "lost"
 
         # Remove deleted tracks
@@ -483,32 +630,25 @@ class EdgeTracker:
             if track["state"] != "deleted"
         ]
 
-        # New edges: only when there are more detections than tracks
-        excess = len(detections) - num_tracks
-
-        if excess <= 0:
-            return
-
-        # `detections` is sorted in the truck's direction of travel, so the
-        # first `excess` detections are the ones on the entry side.
-        unmatched_set = set(unmatched_detections)
-
-        for detection_index in range(excess):
-
-            if detection_index not in unmatched_set:
-                continue    # already matched to an existing track
-
-            x = detections[detection_index]
-
-            if self._is_in_entry_zone(x, width):
-
-                self._create_track(x)    # starts as "tentative"
+        # Spawn new tracks for unmatched detections in the entry zone that don't overlap an active track
+        for detection_index in unmatched_detections:
+            det = detections[detection_index]
+            if not self._is_in_entry_zone(det["x"], width):
+                continue
+            if any(abs(t["current_x"] - det["x"]) < 6.0 for t in self._tracks):
+                continue
+            self._create_track(det)    # starts as "tentative"
 
     # --------------------------------------------------
     # Main update function
     # --------------------------------------------------
 
-    def update(self, detected_edges, width):
+    def update(self, detected_edges, width=None):
+        """
+        Update tracks with edges from Stage 5 (`s5_decode.run`), Stage 4,
+        a list of edge dicts (`decoded_edges` / `edge_candidates`), or raw x coords.
+        """
+        detected_edges, width = self._extract_stage_inputs(detected_edges, width)
 
         self.frame_count += 1
 
@@ -548,6 +688,16 @@ class EdgeTracker:
 
         return self.get_confirmed_edges()
 
+    def update_from_frame(self, frame_or_path, mm_per_px=None, roi=None, max_work_dim=640):
+        """Run stages S0..S5 on a frame/image path and update edge tracks."""
+        s5 = run_stages_until_5(
+            frame_or_path,
+            mm_per_px=mm_per_px,
+            roi=roi,
+            max_work_dim=max_work_dim,
+        )
+        return self.update(s5), s5
+
     # --------------------------------------------------
     # Get confirmed edges
     # --------------------------------------------------
@@ -558,9 +708,13 @@ class EdgeTracker:
             {
                 "id": track["id"],
                 "x": track["current_x"],
+                "raw_x": track["raw_x"],
                 "velocity": track["velocity"],
                 "displacement": track["displacement"],
                 "state": track["state"],
+                "polarity": track["polarity"],
+                "class_left": track["class_left"],
+                "class_right": track["class_right"],
                 "collective_error": track["collective_error"],
                 "velocity_error": track["velocity_error"],
                 "velocity_valid": track["velocity_valid"]
@@ -588,3 +742,122 @@ class EdgeTracker:
             for track in self._tracks
             if track["state"] == "confirmed"
         }
+
+
+def estimate_step_displacement(tracker):
+    """Estimate frame-to-frame container displacement (px) from matched edge tracks."""
+    reliable_dx = [
+        t["current_x"] - t["previous_x"]
+        for t in tracker.tracks
+        if t["state"] == "confirmed"
+        and t["misses"] == 0
+        and t["movement_valid"]
+        and t["velocity_valid"]
+    ]
+    if len(reliable_dx) >= 2:
+        return float(np.median(reliable_dx))
+
+    matched_dx = [
+        t["current_x"] - t["previous_x"]
+        for t in tracker.tracks
+        if t["misses"] == 0 and t["hits"] >= 2
+    ]
+    if matched_dx:
+        return float(np.median(matched_dx))
+
+    return float(tracker.container_velocity) if tracker.has_container_velocity else 0.0
+
+
+class ContainerStitcher:
+    """Saves ROI tiles every ROI-width displacement and concatenates them with minimal overlap error."""
+
+    def __init__(self, out_dir="", save_tiles=True):
+        self.out_dir = out_dir
+        self.save_tiles = save_tiles
+        self.tiles = []
+        self.panorama = None
+        self.roi_w = None
+        self.roi_bounds = None
+        self.disp_since_last = 0.0
+        self.total_disp = 0.0
+        self.prev_roi = None
+        self.prev_disp = 0.0
+        self.last_roi = None
+
+    def _extract_roi(self, s5):
+        h, w = s5["height"], s5["width"]
+        if self.roi_bounds is None:
+            ax0, ay0, ax1, ay1 = s5.get("active_roi", (0, 0, w, h))
+            if s5.get("is_padded", False) and (ax1 - ax0) > 24:
+                ax0 += 2
+                ax1 -= 2
+            self.roi_bounds = (ax0, ay0, ax1, ay1)
+            self.roi_w = max(1, ax1 - ax0)
+        ax0, ay0, ax1, ay1 = self.roi_bounds
+        return s5["bgr"][ay0:ay1, ax0:ax1].copy()
+
+    def _save_tile(self, tile_img):
+        idx = len(self.tiles)
+        self.tiles.append(tile_img)
+        if self.save_tiles and self.out_dir:
+            os.makedirs(self.out_dir, exist_ok=True)
+            cv.imwrite(os.path.join(self.out_dir, f"tile_{idx:03d}.png"), tile_img)
+
+    def _append_tile(self, tile_img, overlap_px, direction):
+        overlap_px = max(0, min(self.roi_w - 1, int(round(overlap_px))))
+        if self.panorama is None:
+            self.panorama = tile_img.copy()
+            return
+        if direction < 0:
+            chunk = tile_img[:, overlap_px:]
+            if chunk.shape[1] > 0:
+                self.panorama = np.hstack([self.panorama, chunk])
+        else:
+            chunk = tile_img[:, : self.roi_w - overlap_px]
+            if chunk.shape[1] > 0:
+                self.panorama = np.hstack([chunk, self.panorama])
+
+    def update(self, s5, step_dx):
+        roi_img = self._extract_roi(s5)
+        self.last_roi = roi_img
+
+        if self.panorama is None:
+            self._save_tile(roi_img)
+            self._append_tile(roi_img, 0, -1)
+            self.disp_since_last = 0.0
+            self.prev_roi = roi_img
+            self.prev_disp = 0.0
+            return
+
+        self.disp_since_last += step_dx
+        self.total_disp += step_dx
+
+        if abs(self.disp_since_last) >= self.roi_w:
+            curr_err = abs(self.disp_since_last) - self.roi_w
+            if self.prev_roi is not None and curr_err > 1.0 and abs(self.prev_disp) > 0.5 * self.roi_w:
+                overlap = self.roi_w - abs(self.prev_disp)
+                self._save_tile(self.prev_roi)
+                self._append_tile(self.prev_roi, overlap, self.prev_disp)
+                self.disp_since_last = step_dx
+            else:
+                self._save_tile(roi_img)
+                self._append_tile(roi_img, 0, self.disp_since_last)
+                self.disp_since_last = 0.0
+
+        self.prev_roi = roi_img
+        self.prev_disp = self.disp_since_last
+
+    def finalize(self, out_path=None):
+        if self.panorama is None or self.last_roi is None:
+            return None
+        rem = abs(self.disp_since_last)
+        if rem >= 4.0:
+            overlap = max(0, self.roi_w - int(round(rem)))
+            self._save_tile(self.last_roi)
+            self._append_tile(self.last_roi, overlap, self.disp_since_last)
+            self.disp_since_last = 0.0
+        save_path = out_path or (os.path.join(self.out_dir, "full_container.png") if self.out_dir else None)
+        if save_path and self.panorama is not None:
+            os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
+            cv.imwrite(save_path, self.panorama)
+        return self.panorama

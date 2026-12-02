@@ -1,85 +1,106 @@
+#!/usr/bin/env python3
+"""
+main.py
+=======
+Runs Stages 0..5 + EdgeTracker on every frame of a container video and
+stitches ROI-width-displaced tiles into a single full container image.
+
+Usage:
+    python main.py test_data/1.mp4 --out output/full_container.png
+"""
+import argparse
+import os
+import time
 import cv2 as cv
-import sys
+import numpy as np
 
-from core.edge_detector import EdgeDetector
-from core.brightness_calc import BrightnessDetector
+from core.edge_tracker import ContainerStitcher, EdgeTracker, estimate_step_displacement
 
-video_path = sys.argv[1] if len(sys.argv) > 1 else 0
 
-flag=True
+def stitch_video(
+    video_path,
+    out_path="output/full_container.png",
+    tiles_dir="",
+    stride=1,
+    max_frames=0,
+    reverse=False,
+    entry_ratio=1.0,
+    min_conf=0.0,
+):
+    """Process video frames through S0..S5 + EdgeTracker and save the full stitched container."""
+    cap = cv.VideoCapture(video_path)
+    if not cap.isOpened():
+        raise FileNotFoundError(f"Could not open video: {video_path}")
+
+    tracker = EdgeTracker(
+        reverse_direction=reverse,
+        new_edge_ratio=entry_ratio,
+        min_decode_confidence=min_conf,
+    )
+    stitcher = ContainerStitcher(out_dir=tiles_dir, save_tiles=bool(tiles_dir))
+
+    frame_idx = 0
+    processed = 0
+    times_ms = []
+
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if frame_idx % max(1, stride) != 0:
+                frame_idx += 1
+                continue
+
+            t0 = time.perf_counter()
+            _, s5 = tracker.update_from_frame(frame)
+            stitcher.update(s5, estimate_step_displacement(tracker))
+            times_ms.append((time.perf_counter() - t0) * 1000.0)
+
+            processed += 1
+            frame_idx += 1
+            if max_frames and processed >= max_frames:
+                break
+    finally:
+        cap.release()
+
+    panorama = stitcher.finalize(out_path=out_path)
+    return panorama, stitcher, times_ms, processed
+
 
 def main():
-    cap=cv.VideoCapture(video_path)
-    if not cap.isOpened():
-        print("Error: Could not open video.")
-        exit()
+    ap = argparse.ArgumentParser(description="Stitch full container image using Stages 0..5 + EdgeTracker")
+    ap.add_argument("video", nargs="?", default="test_data/1.mp4", help="Input video path")
+    ap.add_argument("--out", default="output/full_container.png", help="Output full container image path")
+    ap.add_argument("--tiles-dir", default="", help="Optional directory to also save individual ROI tiles")
+    ap.add_argument("--stride", type=int, default=1, help="Process every Nth frame")
+    ap.add_argument("--max-frames", type=int, default=0, help="Max frames to process (0 = all)")
+    ap.add_argument("--reverse", action="store_true", help="Set reverse_direction=True on EdgeTracker")
+    ap.add_argument("--entry-ratio", type=float, default=1.0, help="new_edge_ratio for EdgeTracker")
+    ap.add_argument("--conf", type=float, default=0.0, help="min_decode_confidence for EdgeTracker")
+    args = ap.parse_args()
 
-    while True:
-        ret,frame=cap.read()
-        if not ret:
-            print("End of video or cannot read frame.")
-            break
+    panorama, stitcher, times_ms, processed = stitch_video(
+        video_path=args.video,
+        out_path=args.out,
+        tiles_dir=args.tiles_dir,
+        stride=args.stride,
+        max_frames=args.max_frames,
+        reverse=args.reverse,
+        entry_ratio=args.entry_ratio,
+        min_conf=args.conf,
+    )
 
-        edge_obj=EdgeDetector()
-        bright_obj=BrightnessDetector()
-        edge_obj.image=frame
-        bright_obj.image=frame
-
-        total_container_dmg=0
-        total_area=0
-
-        if flag:
-            snap_dmg=pipeline(edge_obj,bright_obj)
-            total_container_dmg+=snap_dmg
-            h,w,_=frame.shape
-            total_area+=w*h
-    
-
-def pipeline(edge_obj,bright_obj):
-    regions=edge_obj.get_vertical_regions()
-    results,edges_damage,debug_img=edge_obj.check_edges_damage()
-    total_anomaly_area=0
-    max_region_brightness=0
-    index_max=0
-    for index,region in enumerate(regions):
-        bright_obj.bounds=region
-
-        anomaly_area, majority_brightness, debug_img = bright_obj.calculate_damage_area(debug_img)
-        total_anomaly_area+=anomaly_area
-        if majority_brightness>max_region_brightness:
-            max_region_brightness= majority_brightness
-            index_max=index
-    Crest_or_Trough=[]
-    for i,region in enumerate(regions):
-        if (i-index_max)%2==0:
-            classification='1'
-        else:
-            classification='0'
-        Crest_or_Trough.append(classification)
-        
-        (text_w, _), _ = cv.getTextSize(
-            classification,
-            cv.FONT_HERSHEY_SIMPLEX,
-            0.6,
-            2
-        )
-        start_x,end_x=region
-        center_x=(end_x-start_x)//2
-        cv.putText(
-            debug_img,
-            classification,
-            (center_x - text_w // 2, 30),
-            cv.FONT_HERSHEY_SIMPLEX,
-            0.6,
-            (255, 0, 0),
-            2
+    if times_ms:
+        mean_ms = float(np.mean(times_ms))
+        print(f"Processed {processed} frames | mean={mean_ms:.1f} ms/frame ({1000.0 / mean_ms:.1f} FPS)")
+    if panorama is not None:
+        print(
+            f"Saved full container ({panorama.shape[1]}x{panorama.shape[0]}px, "
+            f"{len(stitcher.tiles)} tiles, roi_w={stitcher.roi_w}px, "
+            f"total_disp={stitcher.total_disp:+.1f}px) -> {os.path.normpath(args.out)}"
         )
 
-
-    total_img_damage=edges_damage + anomaly_area
-    print(f"edges data:\n{results}\nimage damage= {total_img_damage}\n")
-    #cv.imwrite("debug_image",debug_img)
-    return total_img_damage
 
 if __name__ == "__main__":
     main()
